@@ -64,7 +64,10 @@ class Settings(BaseSettings):
     keyframe_count: int = Field(default=4, ge=1, le=8)
     keyframe_max_width: int = Field(default=768, ge=128, le=1920)
     wikimedia_user_agent: str = Field(
-        default="ClipVaultLocal/1.0 (https://localhost; contact@example.com)"
+        default=(
+            "ClipVaultLocal/1.0 "
+            "(https://github.com/ashutoshtigga2020-design/content_researcher)"
+        )
     )
 
     # Server & testing

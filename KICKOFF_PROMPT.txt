@@ -1,0 +1,7 @@
+/plan Read @GEMINI.md and @PROJECT_SPEC.md thoroughly.
+
+Build the entire ClipVault Local project strictly phase by phase (Phases 1 through 7 in @PROJECT_SPEC.md):
+1. Present your implementation plan for Phase 1 first and wait for my approval.
+2. After completing each phase, run its verification tests and lint checks, fix any failures immediately, and summarize what passed before proposing the next phase.
+3. Do not mock away critical invariants—use real MongoDB for integration tests, generate a real synthetic MP4 via ffmpeg for frame extraction tests, and validate colab_worker/worker_core.py + vlm_worker.ipynb cleanly.
+4. Once Phase 6 (Frontend) is complete, implement the Playwright E2E test suite in frontend/e2e/full-workflow.spec.ts and execute /e2e-verify end to end, iterating on any issues until every single test layer passes with zero errors.

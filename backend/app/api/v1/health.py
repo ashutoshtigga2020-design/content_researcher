@@ -1,6 +1,5 @@
 """Health check endpoint verifying MongoDB, ffmpeg, and storage readiness."""
 
-import shutil
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -8,6 +7,7 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 from app.core.db import DatabaseManager
+from app.services.frame_extractor import resolve_binary
 
 router = APIRouter(tags=["health"])
 
@@ -30,7 +30,7 @@ async def health_check(request: Request) -> HealthResponse:
     settings: Settings = request.app.state.settings
 
     db_ok = await db.ping()
-    ffmpeg_ok = shutil.which("ffmpeg") is not None
+    ffmpeg_ok = resolve_binary("ffmpeg") is not None
 
     if settings.storage_backend == "local":
         data_dir = settings.resolved_local_data_dir()

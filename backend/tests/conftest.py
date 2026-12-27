@@ -1,5 +1,6 @@
 """Shared pytest fixtures using an isolated real MongoDB database."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from uuid import uuid4
@@ -11,8 +12,37 @@ from httpx import ASGITransport, AsyncClient
 from app.core.config import Settings
 from app.core.db import DatabaseManager
 from app.main import create_app
+from app.services.frame_extractor import resolve_binary
 
 TEST_WORKER_TOKEN = "test-worker-secret-token-12345"
+
+
+@pytest.fixture
+async def synthetic_mp4(tmp_path: Path) -> Path:
+    """Generate a real 6-second 1280x720 synthetic MP4 via ffmpeg."""
+    ffmpeg_bin = resolve_binary("ffmpeg")
+    assert ffmpeg_bin is not None, "ffmpeg must be installed to run synthetic MP4 tests"
+    out_mp4 = tmp_path / "synthetic_test.mp4"
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=6:size=1280x720:rate=15",
+        "-pix_fmt",
+        "yuv420p",
+        str(out_mp4),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr = await proc.communicate()
+    assert proc.returncode == 0, f"ffmpeg failed: {stderr.decode('utf-8', errors='ignore')}"
+    assert out_mp4.is_file() and out_mp4.stat().st_size > 0
+    return out_mp4
 
 
 @pytest.fixture

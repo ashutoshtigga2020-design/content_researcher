@@ -16,6 +16,45 @@ logger = logging.getLogger(__name__)
 IA_SEARCH_URL = "https://archive.org/advancedsearch.php"
 IA_METADATA_URL = "https://archive.org/metadata/{identifier}"
 PREFERRED_FORMATS = (".mp4", ".ogv", ".webm", ".mov")
+_IA_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "that",
+        "this",
+        "into",
+        "archival",
+        "footage",
+        "public",
+        "domain",
+        "video",
+        "clip",
+        "film",
+    }
+)
+_IA_LICENSE_FILTER = (
+    "mediatype:movies AND "
+    "(licenseurl:*publicdomain* OR "
+    "(licenseurl:*creativecommons* AND licenseurl:*by* "
+    "AND NOT licenseurl:*nc* AND NOT licenseurl:*nd*))"
+)
+
+
+def _build_or_fallback_query(query: str) -> str | None:
+    """Build a broader OR query across significant tokens when strict AND search finds 0 docs."""
+    tokens = [
+        "".join(ch for ch in part if ch.isalnum())
+        for part in query.split()
+    ]
+    significant = [
+        t for t in tokens if len(t) >= 3 and t.lower() not in _IA_STOPWORDS
+    ]
+    if len(significant) < 2:
+        return None
+    return " OR ".join(dict.fromkeys(significant))
 
 
 def _as_str(value: Any) -> str:
@@ -88,32 +127,39 @@ class InternetArchiveConnector(BaseConnector):
     ) -> list[NormalizedCandidate]:
         """Search Internet Archive for PD/CC-BY movies and resolve playable stream URLs."""
         await self._limiter.acquire()
-        ia_query = (
-            f"({query}) AND mediatype:movies AND "
-            "(licenseurl:*publicdomain* OR "
-            "(licenseurl:*creativecommons* AND licenseurl:*by* "
-            "AND NOT licenseurl:*nc* AND NOT licenseurl:*nd*))"
-        )
-        params: list[tuple[str, str | int]] = [
-            ("q", ia_query),
-            ("output", "json"),
-            ("rows", min(max(limit, 1), 50)),
-            ("page", 1),
-            ("fl[]", "identifier"),
-            ("fl[]", "title"),
-            ("fl[]", "description"),
-            ("fl[]", "creator"),
-            ("fl[]", "licenseurl"),
-        ]
+        ia_query = f"({query}) AND {_IA_LICENSE_FILTER}"
+
+        def _build_params(q_str: str) -> list[tuple[str, str | int]]:
+            return [
+                ("q", q_str),
+                ("output", "json"),
+                ("rows", min(max(limit, 1), 50)),
+                ("page", 1),
+                ("fl[]", "identifier"),
+                ("fl[]", "title"),
+                ("fl[]", "description"),
+                ("fl[]", "creator"),
+                ("fl[]", "licenseurl"),
+            ]
+
         headers = {"User-Agent": self._settings.wikimedia_user_agent}
 
         close_client = self._client is None
         client = self._client or httpx.AsyncClient(timeout=20.0)
         try:
-            resp = await client.get(IA_SEARCH_URL, params=params, headers=headers)
+            resp = await client.get(IA_SEARCH_URL, params=_build_params(ia_query), headers=headers)
             resp.raise_for_status()
             data = resp.json()
             docs = data.get("response", {}).get("docs", [])
+            if isinstance(docs, list) and not docs:
+                or_clause = _build_or_fallback_query(query)
+                if or_clause:
+                    fallback_q = f"({or_clause}) AND {_IA_LICENSE_FILTER}"
+                    fb_resp = await client.get(
+                        IA_SEARCH_URL, params=_build_params(fallback_q), headers=headers
+                    )
+                    fb_resp.raise_for_status()
+                    docs = fb_resp.json().get("response", {}).get("docs", [])
             if not isinstance(docs, list):
                 return []
 

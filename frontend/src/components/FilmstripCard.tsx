@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
   FileText,
+  Scissors,
   Search,
   ShieldAlert,
   XCircle,
@@ -169,17 +171,30 @@ export function FilmstripCard({
 
       {/* Action Footer */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-vault-border/70 pt-3">
-        <button
-          type="button"
-          data-testid="attribution-button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenAttribution(candidate);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-vault-border px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
-        >
-          <FileText className="h-3.5 w-3.5" /> Attribution
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="attribution-button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenAttribution(candidate);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-vault-border px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+          >
+            <FileText className="h-3.5 w-3.5" /> Attribution
+          </button>
+          {(candidate.pipeline_status === 'HUMAN_VERIFIED' ||
+            candidate.pipeline_status === 'EXPORTED') && (
+            <Link
+              to={`/moments?candidate_id=${encodeURIComponent(candidate._id)}`}
+              data-testid="find-moments-shortcut"
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-700 bg-cyan-950/60 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/70"
+            >
+              <Scissors className="h-3.5 w-3.5" /> Find Moments
+            </Link>
+          )}
+        </div>
 
         <div className="flex items-center gap-2">
           <button

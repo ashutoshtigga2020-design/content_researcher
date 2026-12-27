@@ -12,6 +12,7 @@ from app.core.db import DatabaseManager
 from app.core.storage import StorageBackend
 from app.models.candidate import VideoCandidate, VLMVerdict
 from app.models.export import TraceAnalysis
+from app.models.moment import CoarseWindow, GroundingResult, MatchedMoment
 from app.services.lease_queue import submit_verdict
 
 logger = logging.getLogger(__name__)
@@ -359,5 +360,136 @@ async def analyze_reference_image(
             client=client,
         )
         return TraceAnalysis.model_validate(raw)
+
+    raise ValueError(f"Unsupported VLM_PROVIDER: {settings.vlm_provider}")
+
+
+def build_temporal_grounding_prompt(query_text: str, window: CoarseWindow) -> str:
+    """Build structured VLM prompt for Stage 3 temporal grounding over dense frames."""
+    ts_list = ", ".join(f"<{t:.1f}s>" for t in window.dense_frame_timestamps)
+    return (
+        "You are a precise temporal video grounding analyst.\n"
+        f"Query: {query_text}\n"
+        f"Window Range: [{window.start_sec:.2f}s, {window.end_sec:.2f}s]\n"
+        f"Chronological Frame Timestamps: {ts_list}\n\n"
+        "Inspect the frames in chronological order and identify exact [start_sec, end_sec] "
+        "intervals where the queried action or condition actually occurs. "
+        "Return ONLY valid JSON matching the GroundingResult schema."
+    )
+
+
+def _mock_ground_window(
+    query_text: str,
+    window: CoarseWindow,
+    frame_bytes_list: list[bytes],
+) -> GroundingResult:
+    """Deterministic mock Stage 3 grounding using MockTestEmbedder over dense frames."""
+    import tempfile
+    from pathlib import Path
+
+    from app.services.video_indexer import MockTestEmbedder
+
+    timestamps = window.dense_frame_timestamps
+    if not frame_bytes_list or not timestamps:
+        return GroundingResult(
+            query=query_text,
+            window_start_sec=window.start_sec,
+            window_end_sec=window.end_sec,
+            moments=[
+                MatchedMoment(
+                    start_sec=window.start_sec,
+                    end_sec=window.end_sec,
+                    confidence=0.85,
+                    action_verified=True,
+                    description=f"Verified match for '{query_text}' in mock_test mode.",
+                )
+            ],
+        )
+
+    embedder = MockTestEmbedder()
+    with tempfile.TemporaryDirectory(prefix="clipvault_mock_ground_") as tmpdir:
+        paths: list[Path] = []
+        for idx, raw in enumerate(frame_bytes_list):
+            p = Path(tmpdir) / f"f_{idx:04d}.jpg"
+            p.write_bytes(raw)
+            paths.append(p)
+        vecs = embedder.embed_images(paths)
+    q_vec = embedder.embed_text(query_text)
+    sims = (vecs @ q_vec).tolist()
+
+    max_sim = max(sims)
+    min_sim = min(sims)
+    threshold = min_sim + 0.6 * (max_sim - min_sim) if (max_sim - min_sim) > 0.05 else max_sim - 0.1
+
+    matched_indices = [i for i, s in enumerate(sims) if s >= threshold]
+    if not matched_indices:
+        matched_indices = [int(sims.index(max_sim))]
+
+    step = (
+        timestamps[1] - timestamps[0]
+        if len(timestamps) >= 2
+        else max(0.5, window.end_sec - window.start_sec)
+    )
+    start_sec = round(timestamps[matched_indices[0]], 2)
+    end_sec = round(min(window.end_sec, timestamps[matched_indices[-1]] + step), 2)
+    if end_sec <= start_sec:
+        end_sec = round(min(window.end_sec, start_sec + 1.0), 2)
+
+    conf = round(min(max(float(max_sim), 0.55), 0.99), 3)
+    return GroundingResult(
+        query=query_text,
+        window_start_sec=window.start_sec,
+        window_end_sec=window.end_sec,
+        moments=[
+            MatchedMoment(
+                start_sec=start_sec,
+                end_sec=end_sec,
+                confidence=conf,
+                action_verified=True,
+                description=f"Verified '{query_text}' between {start_sec:.1f}s and {end_sec:.1f}s.",
+            )
+        ],
+    )
+
+
+async def ground_temporal_window(
+    *,
+    query_text: str,
+    window: CoarseWindow,
+    frame_bytes_list: list[bytes],
+    settings: Settings,
+    client: httpx.AsyncClient | None = None,
+) -> GroundingResult:
+    """Run Stage 3 VLM temporal grounding over a single shortlisted coarse window."""
+    if settings.vlm_provider == "mock_test":
+        return _mock_ground_window(query_text, window, frame_bytes_list)
+
+    if settings.vlm_provider == "colab_worker":
+        raise RuntimeError("colab_worker provider executes temporal grounding via pull worker")
+
+    images_b64 = [base64.b64encode(b).decode("ascii") for b in frame_bytes_list]
+    prompt = build_temporal_grounding_prompt(query_text, window)
+    schema = GroundingResult.model_json_schema()
+
+    if settings.vlm_provider == "ollama_local":
+        raw = await _call_ollama_json(
+            prompt=prompt,
+            images_b64=images_b64,
+            schema=schema,
+            settings=settings,
+            client=client,
+        )
+        return GroundingResult.model_validate(raw)
+
+    if settings.vlm_provider == "openai_compatible":
+        raw = await _call_openai_compat_json(
+            prompt=prompt,
+            images_b64=images_b64,
+            schema=schema,
+            schema_name="grounding_result",
+            settings=settings,
+            client=client,
+        )
+        return GroundingResult.model_validate(raw)
 
     raise ValueError(f"Unsupported VLM_PROVIDER: {settings.vlm_provider}")

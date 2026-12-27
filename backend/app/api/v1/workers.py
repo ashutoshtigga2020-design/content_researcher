@@ -13,7 +13,13 @@ from app.models.candidate import (
     WorkerSubmitRequest,
     WorkerSubmitResponse,
 )
-from app.services.lease_queue import claim_batch, submit_verdict
+from app.models.moment import WorkerGroundingClaimItem
+from app.services.lease_queue import (
+    claim_batch,
+    claim_grounding_batch,
+    submit_grounding_result,
+    submit_verdict,
+)
 
 router = APIRouter(prefix="/workers", tags=["workers"])
 
@@ -57,6 +63,33 @@ async def claim_candidates(
     settings: Settings = request.app.state.settings
 
     lease_seconds = payload.lease_seconds or settings.worker_lease_seconds
+    if payload.task_type == "TEMPORAL_GROUNDING":
+        claimed_queries = await claim_grounding_batch(
+            db=db,
+            worker_id=payload.worker_id,
+            limit=payload.limit,
+            lease_seconds=lease_seconds,
+        )
+        grounding_items = [
+            WorkerGroundingClaimItem(
+                query_id=q.id,
+                video_id=q.video_id,
+                query_text=q.query_text,
+                sub_queries=q.sub_queries,
+                boolean_mode=q.boolean_mode,
+                coarse_windows=q.coarse_windows,
+                lease_expires_at=q.lease_expires_at,  # type: ignore[arg-type]
+            )
+            for q in claimed_queries
+            if q.lease_expires_at is not None
+        ]
+        return WorkerClaimResponse(
+            worker_id=payload.worker_id,
+            task_type="TEMPORAL_GROUNDING",
+            claimed=[],
+            grounding_tasks=grounding_items,
+        )
+
     claimed_docs = await claim_batch(
         db=db,
         worker_id=payload.worker_id,
@@ -80,7 +113,11 @@ async def claim_candidates(
         for c in claimed_docs
         if c.lease_expires_at is not None
     ]
-    return WorkerClaimResponse(worker_id=payload.worker_id, claimed=items)
+    return WorkerClaimResponse(
+        worker_id=payload.worker_id,
+        task_type="COPYRIGHT_TRIAGE",
+        claimed=items,
+    )
 
 
 @router.post(
@@ -95,15 +132,26 @@ async def submit_worker_verdicts(
     """Submit VLM verdicts for leased candidates with trust-ceiling enforcement."""
     db: DatabaseManager = request.app.state.db
     results = []
-    for item in payload.results:
-        res = await submit_verdict(
-            db=db,
-            candidate_id=item.candidate_id,
-            worker_id=payload.worker_id,
-            verdict=item.verdict,
-            require_lease_owner=True,
-        )
-        results.append(res)
+    if payload.task_type == "TEMPORAL_GROUNDING":
+        for sub in payload.grounding_submissions:
+            res = await submit_grounding_result(
+                db=db,
+                query_id=sub.query_id,
+                worker_id=payload.worker_id,
+                grounding_results=sub.grounding_results,
+                require_lease_owner=True,
+            )
+            results.append(res)
+    else:
+        for item in payload.results:
+            res = await submit_verdict(
+                db=db,
+                candidate_id=item.candidate_id,
+                worker_id=payload.worker_id,
+                verdict=item.verdict,
+                require_lease_owner=True,
+            )
+            results.append(res)
 
     processed = sum(1 for r in results if r.accepted)
     return WorkerSubmitResponse(

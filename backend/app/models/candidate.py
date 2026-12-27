@@ -7,6 +7,9 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.job import SourcePlatform, utc_now
+from app.models.moment import WorkerGroundingClaimItem, WorkerGroundingSubmission
+
+WorkerTaskType = Literal["COPYRIGHT_TRIAGE", "TEMPORAL_GROUNDING"]
 
 TrustTier = Literal["INSTITUTIONAL", "VERIFIED_STOCK", "UNKNOWN"]
 
@@ -100,6 +103,7 @@ class WorkerClaimRequest(BaseModel):
     """Worker batch claim request payload."""
 
     worker_id: str = Field(min_length=1, max_length=128)
+    task_type: WorkerTaskType = "COPYRIGHT_TRIAGE"
     limit: int = Field(default=5, ge=1, le=50)
     lease_seconds: int | None = Field(default=None, ge=10, le=3600)
 
@@ -120,10 +124,12 @@ class WorkerClaimItem(BaseModel):
 
 
 class WorkerClaimResponse(BaseModel):
-    """Batch of leased candidates returned to a VLM worker."""
+    """Batch of leased tasks returned to a VLM worker."""
 
     worker_id: str
-    claimed: list[WorkerClaimItem]
+    task_type: WorkerTaskType = "COPYRIGHT_TRIAGE"
+    claimed: list[WorkerClaimItem] = Field(default_factory=list)
+    grounding_tasks: list[WorkerGroundingClaimItem] = Field(default_factory=list)
 
 
 class WorkerVerdictSubmission(BaseModel):
@@ -134,18 +140,20 @@ class WorkerVerdictSubmission(BaseModel):
 
 
 class WorkerSubmitRequest(BaseModel):
-    """Batch verdict submission from a VLM worker."""
+    """Batch verdict or grounding submission from a VLM worker."""
 
     worker_id: str = Field(min_length=1, max_length=128)
-    results: list[WorkerVerdictSubmission] = Field(min_length=1)
+    task_type: WorkerTaskType = "COPYRIGHT_TRIAGE"
+    results: list[WorkerVerdictSubmission] = Field(default_factory=list)
+    grounding_submissions: list[WorkerGroundingSubmission] = Field(default_factory=list)
 
 
 class WorkerSubmitResult(BaseModel):
-    """Per-candidate submission outcome."""
+    """Per-item submission outcome."""
 
     candidate_id: str
     accepted: bool
-    final_status: CandidateStatus | None = None
+    final_status: str | None = None
     error: str | None = None
 
 

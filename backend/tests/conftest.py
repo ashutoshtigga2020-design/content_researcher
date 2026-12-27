@@ -56,6 +56,8 @@ def test_settings(tmp_path: Path) -> Settings:
         local_data_dir=str(tmp_path / "data"),
         exports_dir=str(tmp_path / "exports"),
         vlm_provider="mock_test",
+        embedding_provider="mock_test",
+        faiss_index_dir=str(tmp_path / "indices"),
         worker_api_token=TEST_WORKER_TOKEN,
         worker_lease_seconds=300,
         enable_test_connector=True,

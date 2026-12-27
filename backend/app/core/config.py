@@ -12,6 +12,7 @@ DEFAULT_ENV_FILE = REPO_ROOT / ".env"
 
 StorageBackendType = Literal["local", "r2"]
 VLMProviderType = Literal["colab_worker", "ollama_local", "openai_compatible", "mock_test"]
+EmbeddingProviderType = Literal["siglip2", "mock_test"]
 
 
 class Settings(BaseSettings):
@@ -76,6 +77,15 @@ class Settings(BaseSettings):
     )
     enable_test_connector: bool = Field(default=False)
 
+    # Temporal Video Grounding & Moment Finder (Phase 8)
+    embedding_provider: EmbeddingProviderType = Field(default="siglip2")
+    siglip_model_name: str = Field(default="google/siglip2-so400m-patch14-384")
+    enable_whisper_transcript: bool = Field(default=False)
+    moment_index_fps: float = Field(default=1.0, gt=0.0, le=10.0)
+    moment_dense_fps: float = Field(default=2.0, gt=0.0, le=10.0)
+    short_video_fastpath_sec: float = Field(default=180.0, gt=0.0)
+    faiss_index_dir: str = Field(default="./backend/data/indices")
+
     @property
     def cors_origins_list(self) -> list[str]:
         """Return parsed list of allowed CORS origins."""
@@ -93,6 +103,11 @@ class Settings(BaseSettings):
     def resolved_exports_dir(self) -> Path:
         """Resolve exports directory relative to repo root if not absolute."""
         path = Path(self.exports_dir)
+        return path if path.is_absolute() else (REPO_ROOT / path).resolve()
+
+    def resolved_faiss_index_dir(self) -> Path:
+        """Resolve FAISS index directory relative to repo root if not absolute."""
+        path = Path(self.faiss_index_dir)
         return path if path.is_absolute() else (REPO_ROOT / path).resolve()
 
 

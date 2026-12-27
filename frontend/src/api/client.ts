@@ -168,6 +168,110 @@ export interface HealthResponse {
   vlm_provider: string;
 }
 
+export type VideoSourceType = 'local_upload' | 'candidate';
+export type IndexStatus = 'PENDING' | 'INDEXING' | 'READY' | 'FAILED';
+export type BooleanMode = 'SINGLE' | 'AND' | 'OR';
+export type SearchBooleanModeInput = 'AUTO' | 'SINGLE' | 'AND' | 'OR';
+export type MomentPipelineStatus =
+  | 'RETRIEVING'
+  | 'READY_FOR_GROUNDING'
+  | 'GROUNDING_IN_PROGRESS'
+  | 'COMPLETED'
+  | 'FAILED';
+
+export interface TranscriptSegment {
+  start_sec: number;
+  end_sec: number;
+  text: string;
+}
+
+export interface IndexedVideo {
+  _id: string;
+  title: string;
+  source_type: VideoSourceType;
+  candidate_id: string | null;
+  file_path: string;
+  duration_sec: number;
+  width: number | null;
+  height: number | null;
+  fps_indexed: number;
+  frame_count: number;
+  faiss_index_path: string | null;
+  transcript_segments: TranscriptSegment[];
+  index_status: IndexStatus;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CoarseWindow {
+  window_id: string;
+  start_sec: number;
+  end_sec: number;
+  peak_score: number;
+  dense_frame_keys: string[];
+  dense_frame_timestamps: number[];
+}
+
+export interface MatchedMoment {
+  start_sec: number;
+  end_sec: number;
+  confidence: number;
+  action_verified: boolean;
+  description: string;
+}
+
+export interface ExportedClip {
+  label: string;
+  start_sec: number;
+  end_sec: number;
+  pad_sec: number;
+  actual_start_sec: number;
+  actual_end_sec: number;
+  duration_sec: number;
+  file_path: string;
+  created_at: string;
+}
+
+export interface MomentQuery {
+  _id: string;
+  video_id: string;
+  query_text: string;
+  sub_queries: string[];
+  boolean_mode: BooleanMode;
+  coarse_windows: CoarseWindow[];
+  pipeline_status: MomentPipelineStatus;
+  lease_owner: string | null;
+  lease_expires_at: string | null;
+  matched_moments: MatchedMoment[];
+  exported_clips: ExportedClip[];
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MomentSearchRequest {
+  query_text: string;
+  boolean_mode: SearchBooleanModeInput;
+  force_full_scan?: boolean;
+  top_k_windows?: number;
+}
+
+export interface CutClipItem {
+  start_sec: number;
+  end_sec: number;
+  label: string;
+  pad_sec: number;
+}
+
+export interface CutClipsResponse {
+  query_id: string;
+  video_id: string;
+  export_dir: string;
+  manifest_path: string;
+  exported_clips: ExportedClip[];
+}
+
 const API_BASE = '/api/v1';
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -188,6 +292,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 export function keyframeUrl(key: string): string {
   const clean = key.replace(/^\/+/, '');
   return `${API_BASE}/candidates/keyframes/${encodeURI(clean)}`;
+}
+
+export function videoStreamUrl(videoId: string): string {
+  return `${API_BASE}/moments/videos/${encodeURIComponent(videoId)}/stream`;
 }
 
 export const apiClient = {
@@ -261,5 +369,54 @@ export const apiClient = {
 
   getExport(jobId: string): Promise<ExportManifest> {
     return requestJson<ExportManifest>(`/exports/${encodeURIComponent(jobId)}`);
+  },
+
+  indexLocalVideo(file: File, title?: string): Promise<IndexedVideo> {
+    const form = new FormData();
+    form.append('file', file);
+    if (title) form.append('title', title);
+    return requestJson<IndexedVideo>('/moments/videos/index', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  indexCandidateVideo(candidateId: string, title?: string): Promise<IndexedVideo> {
+    return requestJson<IndexedVideo>('/moments/videos/index', {
+      method: 'POST',
+      body: JSON.stringify({ candidate_id: candidateId, title: title ?? null }),
+    });
+  },
+
+  listIndexedVideos(limit = 50): Promise<IndexedVideo[]> {
+    return requestJson<IndexedVideo[]>(`/moments/videos?limit=${limit}`);
+  },
+
+  getIndexedVideo(videoId: string): Promise<IndexedVideo> {
+    return requestJson<IndexedVideo>(`/moments/videos/${encodeURIComponent(videoId)}`);
+  },
+
+  searchVideoMoments(videoId: string, payload: MomentSearchRequest): Promise<MomentQuery> {
+    return requestJson<MomentQuery>(`/moments/videos/${encodeURIComponent(videoId)}/search`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listVideoQueries(videoId: string, limit = 30): Promise<MomentQuery[]> {
+    return requestJson<MomentQuery[]>(
+      `/moments/videos/${encodeURIComponent(videoId)}/queries?limit=${limit}`,
+    );
+  },
+
+  getMomentQuery(queryId: string): Promise<MomentQuery> {
+    return requestJson<MomentQuery>(`/moments/queries/${encodeURIComponent(queryId)}`);
+  },
+
+  cutMomentClips(queryId: string, clips: CutClipItem[]): Promise<CutClipsResponse> {
+    return requestJson<CutClipsResponse>(`/moments/queries/${encodeURIComponent(queryId)}/cut`, {
+      method: 'POST',
+      body: JSON.stringify({ clips }),
+    });
   },
 };

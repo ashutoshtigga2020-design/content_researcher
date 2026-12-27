@@ -24,6 +24,8 @@ Confirm all suites pass:
 - `test_state_machine.py` (idempotent upsert, atomic lease claim, expired-lease recovery, UNKNOWN trust ceiling)
 - `test_vlm_and_worker.py` (all VLM adapters + `colab_worker/worker_core.py` dry-run + notebook JSON validation)
 - `test_reference_and_export.py` (screenshot trace + `youtube_credits.txt` 4-field check)
+- `test_moment_retrieval.py` (3s moving-average smoothing, NMS window extraction, boolean `AND`/`OR` fusion, `GroundingResult` validation & interval merging)
+- `test_moment_pipeline_e2e.py` (real 15s multi-segment `ffmpeg` MP4 -> FAISS index -> `TEMPORAL_GROUNDING` worker dry-run with retry -> `clip_cutter.py` + `ffprobe` duration verification)
 
 ## Stage 3: Live Open-Archive Smoke Test
 Run inside `backend/`:
@@ -40,17 +42,18 @@ npm run build
 Confirm zero TypeScript or Vite bundling errors.
 
 ## Stage 5: Full-Stack Playwright Browser E2E Tests
-1. Start the backend in isolated E2E test mode (`MONGODB_DB=clipvault_e2e`, `VLM_PROVIDER=mock_test`, `STORAGE_BACKEND=local`, `ENABLE_TEST_CONNECTOR=true`) and verify `GET /api/v1/health` returns `200 OK`.
+1. Start the backend in isolated E2E test mode (`MONGODB_DB=clipvault_e2e`, `VLM_PROVIDER=mock_test`, `EMBEDDING_PROVIDER=mock_test`, `STORAGE_BACKEND=local`, `ENABLE_TEST_CONNECTOR=true`) and verify `GET /api/v1/health` returns `200 OK`.
 2. Start the Vite frontend dev/preview server.
 3. Run inside `frontend/`:
 ```bash
 npx playwright test --reporter=list
 ```
-4. Confirm all 4 end-to-end flows pass:
+4. Confirm all end-to-end flows pass across `full-workflow.spec.ts` and `moment-finder.spec.ts`:
    - SearchLauncher job creation and live status completion.
    - ReviewStudio 4-frame filmstrip rendering, `UNKNOWN` trust ceiling (`MANUAL_REVIEW`), watermark rejection (`VLM_REJECTED`), keyboard shortcuts (`A`/`R`), and reload persistence.
    - ReferenceTracer screenshot upload and archive trace job spawn.
    - ExportLibrary bundle creation and `youtube_credits.txt` verification on disk and in UI.
+   - MomentFinder synthetic 15s MP4 upload, FAISS `READY` indexing, moment search, timeline marker `<video>` seeking, and `ffmpeg` sub-clip cut & export verification on disk.
 5. Shut down background E2E server processes cleanly and clean up the `clipvault_e2e` test database.
 
 ## Stage 6: Verification Report

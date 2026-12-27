@@ -1,6 +1,7 @@
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
-import { Clapperboard, Download, Film, ImagePlus, Rocket } from 'lucide-react';
+import { Clapperboard, Download, Film, ImagePlus, Rocket, Scissors } from 'lucide-react';
 import { ExportLibrary } from './pages/ExportLibrary';
+import { MomentFinder } from './pages/MomentFinder';
 import { ReferenceTracer } from './pages/ReferenceTracer';
 import { ReviewStudio } from './pages/ReviewStudio';
 import { SearchLauncher } from './pages/SearchLauncher';
@@ -10,6 +11,7 @@ const NAV_ITEMS = [
   { to: '/review', label: 'Review Studio', testId: 'nav-review', icon: Film },
   { to: '/reference', label: 'Reference Tracer', testId: 'nav-reference', icon: ImagePlus },
   { to: '/exports', label: 'Export Library', testId: 'nav-exports', icon: Download },
+  { to: '/moments', label: 'Moment Finder', testId: 'nav-moments', icon: Scissors },
 ];
 
 export function App() {
@@ -57,6 +59,7 @@ export function App() {
             <Route path="/review" element={<ReviewStudio />} />
             <Route path="/reference" element={<ReferenceTracer />} />
             <Route path="/exports" element={<ExportLibrary />} />
+            <Route path="/moments" element={<MomentFinder />} />
           </Routes>
         </main>
       </div>

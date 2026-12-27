@@ -14,6 +14,7 @@ from app.models.candidate import (
     WorkerSubmitResult,
 )
 from app.models.job import JobCounts, utc_now
+from app.models.moment import GroundingResult, MomentQuery
 
 
 def resolve_post_vlm_status(
@@ -245,3 +246,106 @@ async def recompute_job_counts(db: DatabaseManager, job_id: str) -> JobCounts:
 
     await db.search_jobs.update_one({"_id": job_id}, {"$set": update_fields})
     return counts
+
+
+async def claim_grounding_batch(
+    db: DatabaseManager,
+    worker_id: str,
+    limit: int = 3,
+    lease_seconds: int = 300,
+) -> list[MomentQuery]:
+    """Atomically claim up to `limit` temporal grounding queries with 5-minute lease."""
+    claimed: list[MomentQuery] = []
+    for _ in range(limit):
+        now = utc_now()
+        expires_at = now + timedelta(seconds=lease_seconds)
+        doc = await db.moment_queries.find_one_and_update(
+            {
+                "$or": [
+                    {"pipeline_status": "READY_FOR_GROUNDING"},
+                    {
+                        "pipeline_status": "GROUNDING_IN_PROGRESS",
+                        "lease_expires_at": {"$lte": now},
+                    },
+                ]
+            },
+            {
+                "$set": {
+                    "pipeline_status": "GROUNDING_IN_PROGRESS",
+                    "lease_owner": worker_id,
+                    "lease_expires_at": expires_at,
+                    "updated_at": now,
+                }
+            },
+            sort=[("created_at", ASCENDING)],
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is None:
+            break
+        claimed.append(MomentQuery.model_validate(doc))
+    return claimed
+
+
+async def submit_grounding_result(
+    db: DatabaseManager,
+    query_id: str,
+    worker_id: str,
+    grounding_results: list[GroundingResult],
+    *,
+    require_lease_owner: bool = True,
+) -> WorkerSubmitResult:
+    """Persist verified temporal grounding moments, merge overlaps, and release lease."""
+    from app.services.moment_retriever import merge_overlapping_moments
+
+    doc = await db.moment_queries.find_one({"_id": query_id})
+    if doc is None:
+        return WorkerSubmitResult(
+            candidate_id=query_id,
+            accepted=False,
+            error="MomentQuery not found",
+        )
+
+    m_query = MomentQuery.model_validate(doc)
+    if require_lease_owner and (
+        m_query.pipeline_status != "GROUNDING_IN_PROGRESS"
+        or m_query.lease_owner != worker_id
+    ):
+        return WorkerSubmitResult(
+            candidate_id=query_id,
+            accepted=False,
+            error="Grounding lease is not held by this worker",
+        )
+
+    all_moments = [m for gr in grounding_results for m in gr.moments]
+    merged = merge_overlapping_moments(all_moments)
+    now = utc_now()
+
+    update_filter: dict[str, Any] = {"_id": query_id}
+    if require_lease_owner:
+        update_filter["pipeline_status"] = "GROUNDING_IN_PROGRESS"
+        update_filter["lease_owner"] = worker_id
+
+    res = await db.moment_queries.update_one(
+        update_filter,
+        {
+            "$set": {
+                "pipeline_status": "COMPLETED",
+                "matched_moments": [m.model_dump() for m in merged],
+                "lease_owner": None,
+                "lease_expires_at": None,
+                "updated_at": now,
+            }
+        },
+    )
+    if res.modified_count != 1:
+        return WorkerSubmitResult(
+            candidate_id=query_id,
+            accepted=False,
+            error="Grounding lease lost before submission",
+        )
+
+    return WorkerSubmitResult(
+        candidate_id=query_id,
+        accepted=True,
+        final_status="COMPLETED",
+    )

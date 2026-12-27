@@ -42,6 +42,25 @@ class WorkerVLMVerdict(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class WorkerMatchedMoment(BaseModel):
+    """Strict verified temporal interval returned by Stage 3 VLM grounding."""
+
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(ge=0.0)
+    confidence: float = Field(ge=0.0, le=1.0)
+    action_verified: bool
+    description: str = Field(min_length=1)
+
+
+class WorkerGroundingResult(BaseModel):
+    """Strict structured VLM output for a single coarse temporal window."""
+
+    query: str
+    window_start_sec: float = Field(ge=0.0)
+    window_end_sec: float = Field(ge=0.0)
+    moments: list[WorkerMatchedMoment] = Field(default_factory=list)
+
+
 class WorkerConfig(BaseModel):
     """Runtime configuration for the Colab VLM pull-worker."""
 
@@ -165,6 +184,173 @@ async def infer_verdict_ollama(
             )
 
     raise ValueError(f"VLM failed schema validation after retry: {last_exc}")
+
+
+def build_grounding_prompt(query_text: str, window: dict[str, Any]) -> str:
+    """Build temporal grounding prompt pairing dense chronological frames with `<seconds>` tags."""
+    timestamps = window.get("dense_frame_timestamps", [])
+    ts_tags = ", ".join(f"<{float(t):.1f}s>" for t in timestamps)
+    return (
+        "You are a temporal video grounding analyst.\n"
+        f"Query: {query_text}\n"
+        f"Window Range: [{float(window.get('start_sec', 0.0)):.2f}s, "
+        f"{float(window.get('end_sec', 0.0)):.2f}s]\n"
+        f"Chronological Frame Timestamps: {ts_tags}\n\n"
+        "Inspect the frames in chronological order and output exact [start_sec, end_sec] "
+        "intervals matching the query. Return ONLY valid JSON matching the schema."
+    )
+
+
+async def infer_grounding_ollama(
+    *,
+    query_text: str,
+    window: dict[str, Any],
+    image_bytes_list: list[bytes],
+    config: WorkerConfig,
+    ollama_client: httpx.AsyncClient,
+) -> WorkerGroundingResult:
+    """Call Ollama `/api/chat` for temporal grounding with 1 retry on malformed JSON."""
+    prompt = build_grounding_prompt(query_text, window)
+    images_b64 = [base64.b64encode(b).decode("ascii") for b in image_bytes_list]
+    schema = WorkerGroundingResult.model_json_schema()
+    url = f"{config.ollama_base_url.rstrip('/')}/api/chat"
+
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        content_prompt = (
+            prompt
+            if attempt == 0
+            else (
+                f"{prompt}\n\nYour previous output was malformed JSON. "
+                "Output ONLY valid JSON matching the required GroundingResult schema."
+            )
+        )
+        resp = await ollama_client.post(
+            url,
+            json={
+                "model": config.model_name,
+                "stream": False,
+                "format": schema,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": content_prompt,
+                        "images": images_b64,
+                    }
+                ],
+            },
+        )
+        resp.raise_for_status()
+        raw_content = str(resp.json().get("message", {}).get("content", ""))
+        try:
+            parsed = json.loads(_strip_fences(raw_content))
+            return WorkerGroundingResult.model_validate(parsed)
+        except Exception as exc:
+            last_exc = exc
+            logger.warning(
+                "Malformed grounding JSON for query %r (attempt %d): %s",
+                query_text,
+                attempt + 1,
+                exc,
+            )
+
+    raise ValueError(f"Grounding VLM failed schema validation after retry: {last_exc}")
+
+
+async def run_http_grounding_once(
+    config: WorkerConfig,
+    *,
+    api_client: httpx.AsyncClient | None = None,
+    ollama_client: httpx.AsyncClient | None = None,
+) -> int:
+    """Run one claim -> fetch dense frames -> ground -> submit cycle for TEMPORAL_GROUNDING."""
+    headers = {"Authorization": f"Bearer {config.worker_api_token}"}
+    base_url = config.api_base_url.rstrip("/")
+
+    close_api = api_client is None
+    close_ollama = ollama_client is None
+    api = api_client or httpx.AsyncClient(base_url=base_url, timeout=60.0)
+    ollama = ollama_client or httpx.AsyncClient(timeout=180.0)
+
+    try:
+        claim_resp = await api.post(
+            "/api/v1/workers/claim",
+            json={
+                "worker_id": config.worker_id,
+                "task_type": "TEMPORAL_GROUNDING",
+                "limit": config.batch_size,
+                "lease_seconds": config.lease_seconds,
+            },
+            headers=headers,
+        )
+        claim_resp.raise_for_status()
+        tasks = claim_resp.json().get("grounding_tasks", [])
+        if not tasks:
+            return 0
+
+        submissions: list[dict[str, Any]] = []
+        for task in tasks:
+            window_results: list[dict[str, Any]] = []
+            for window in task.get("coarse_windows", []):
+                images: list[bytes] = []
+                for key in window.get("dense_frame_keys", []):
+                    img_resp = await api.get(f"/api/v1/candidates/keyframes/{key}")
+                    if img_resp.status_code == 200:
+                        images.append(img_resp.content)
+
+                gr = await infer_grounding_ollama(
+                    query_text=task["query_text"],
+                    window=window,
+                    image_bytes_list=images,
+                    config=config,
+                    ollama_client=ollama,
+                )
+                window_results.append(gr.model_dump())
+
+            submissions.append(
+                {
+                    "query_id": task["query_id"],
+                    "grounding_results": window_results,
+                }
+            )
+
+        submit_resp = await api.post(
+            "/api/v1/workers/submit",
+            json={
+                "worker_id": config.worker_id,
+                "task_type": "TEMPORAL_GROUNDING",
+                "grounding_submissions": submissions,
+            },
+            headers=headers,
+        )
+        submit_resp.raise_for_status()
+        return int(submit_resp.json().get("processed", 0))
+    finally:
+        if close_api:
+            await api.aclose()
+        if close_ollama:
+            await ollama.aclose()
+
+
+async def run_http_grounding_until_drained(
+    config: WorkerConfig,
+    *,
+    api_client: httpx.AsyncClient | None = None,
+    ollama_client: httpx.AsyncClient | None = None,
+    max_batches: int = 100,
+) -> int:
+    """Drain all queued TEMPORAL_GROUNDING tasks cleanly."""
+    total = 0
+    for _ in range(max_batches):
+        processed = await run_http_grounding_once(
+            config,
+            api_client=api_client,
+            ollama_client=ollama_client,
+        )
+        if processed == 0:
+            break
+        total += processed
+    return total
 
 
 async def run_http_worker_once(
@@ -368,8 +554,10 @@ async def run_atlas_r2_worker_until_drained(
 
 
 async def run_worker(config: WorkerConfig | None = None) -> int:
-    """Entrypoint dispatching to Mode A (Atlas+R2) or Mode B (HTTP API)."""
+    """Entrypoint draining both COPYRIGHT_TRIAGE and TEMPORAL_GROUNDING queues."""
     cfg = config or WorkerConfig.from_env()
     if cfg.mode == "atlas_r2":
         return await run_atlas_r2_worker_until_drained(cfg)
-    return await run_http_worker_until_drained(cfg)
+    triage_count = await run_http_worker_until_drained(cfg)
+    grounding_count = await run_http_grounding_until_drained(cfg)
+    return triage_count + grounding_count

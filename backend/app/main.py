@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import candidates, exports, health, jobs, reference, workers
+from app.api.v1 import candidates, exports, health, jobs, moments, reference, workers
 from app.core.config import Settings, get_settings
 from app.core.db import DatabaseManager
 from app.core.storage import build_storage_backend
@@ -48,6 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(candidates.router, prefix="/api/v1")
     app.include_router(reference.router, prefix="/api/v1")
     app.include_router(exports.router, prefix="/api/v1")
+    app.include_router(moments.router, prefix="/api/v1")
     app.include_router(workers.router, prefix="/api/v1")
     return app
 

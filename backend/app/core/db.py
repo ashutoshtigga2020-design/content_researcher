@@ -53,6 +53,16 @@ class DatabaseManager:
         """Return the `api_query_cache` collection."""
         return self.db["api_query_cache"]
 
+    @property
+    def indexed_videos(self) -> AsyncCollection[dict[str, Any]]:
+        """Return the `indexed_videos` collection."""
+        return self.db["indexed_videos"]
+
+    @property
+    def moment_queries(self) -> AsyncCollection[dict[str, Any]]:
+        """Return the `moment_queries` collection."""
+        return self.db["moment_queries"]
+
     async def ping(self) -> bool:
         """Return True if MongoDB responds to ping."""
         try:
@@ -93,3 +103,18 @@ class DatabaseManager:
             ),
         ]
         await self.api_query_cache.create_indexes(cache_indexes)
+
+        indexed_video_indexes = [
+            IndexModel([("candidate_id", ASCENDING)], name="idx_indexed_candidate_id"),
+            IndexModel([("created_at", ASCENDING)], name="idx_indexed_created_at"),
+        ]
+        await self.indexed_videos.create_indexes(indexed_video_indexes)
+
+        moment_query_indexes = [
+            IndexModel(
+                [("pipeline_status", ASCENDING), ("lease_expires_at", ASCENDING)],
+                name="idx_moment_queue_status_lease",
+            ),
+            IndexModel([("video_id", ASCENDING)], name="idx_moment_video_id"),
+        ]
+        await self.moment_queries.create_indexes(moment_query_indexes)
